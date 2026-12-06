@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex,nofollow">
+<title>Seguimiento en vivo</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<style>
+html,body{height:100%;margin:0;font-family:system-ui,-apple-system,sans-serif}
+#mapa{position:absolute;inset:0}
+#barra{position:absolute;left:0;right:0;top:0;z-index:1000;padding:calc(env(safe-area-inset-top,0px) + 10px) 14px 10px;background:rgba(20,20,22,.88);color:#fff;font-size:15px;line-height:1.4}
+#estado{font-weight:700;font-size:18px}
+#estado.mal{color:#ff8a80}
+#estado.ok{color:#a5d6a7}
+#centrar{position:absolute;right:12px;bottom:calc(env(safe-area-inset-bottom,0px) + 18px);z-index:1000;border:0;border-radius:24px;padding:12px 18px;font-size:15px;background:#fff;color:#111;box-shadow:0 2px 8px rgba(0,0,0,.4);display:none}
+</style>
+</head>
+<body>
+<div id="mapa"></div>
+<div id="barra"><div id="estado">Conectando…</div><div id="detalle"></div></div>
+<button id="centrar">Centrar</button>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+(function () {
+  var BASE = 'https://huella-ts-default-rtdb.firebaseio.com';
+  var q = new URLSearchParams(location.search);
+  var id = (q.get('id') || '').toLowerCase();
+  var el = function (i) { return document.getElementById(i); };
+  if (!/^[a-z0-9]{24}$/.test(id)) {
+    el('estado').textContent = 'Link no válido';
+    el('detalle').textContent = 'Pedí que te manden el link de nuevo.';
+    return;
+  }
+
+  var mapa = L.map('mapa', { zoomControl: false }).setView([-34.6, -58.45], 12);
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 19,
+    attribution: '&copy; OpenStreetMap'
+  }).addTo(mapa);
+  var linea = L.polyline([], { color: '#1e88e5', weight: 5 }).addTo(mapa);
+  var auto = null, inicio = null, pts = [];
+  var sigue = true, terminado = false, vioAlgo = false, fallos = 0;
+  var ultT = 0, ultCambio = 0, ultPos = null;
+
+  var SVG = '<svg width="48" height="48" viewBox="-24 -24 48 48">' +
+    '<rect x="-12" y="-21" width="24" height="42" rx="8" fill="#fff"/>' +
+    '<rect x="-10" y="-19" width="20" height="38" rx="7" fill="#111"/>' +
+    '<rect x="-8" y="-13" width="16" height="8" rx="3" fill="#78909c"/>' +
+    '<rect x="-7" y="9" width="14" height="6" rx="3" fill="#78909c"/>' +
+    '<rect x="-8" y="-4" width="16" height="12" fill="#2b2b2b"/>' +
+    '<circle cx="-6" cy="-16" r="2.2" fill="#ffeb3b"/><circle cx="6" cy="-16" r="2.2" fill="#ffeb3b"/>' +
+    '<circle cx="-6" cy="16" r="2.2" fill="#e53935"/><circle cx="6" cy="16" r="2.2" fill="#e53935"/></svg>';
+
+  function icono(rumbo) {
+    return L.divIcon({
+      className: '',
+      iconSize: [48, 48],
+      iconAnchor: [24, 24],
+      html: '<div id="autoRot" style="width:48px;height:48px;transform:rotate(' + (rumbo || 0) + 'deg)">' + SVG + '</div>'
+    });
+  }
+
+  function lista(r) {
+    if (!r) return [];
+    var a = Array.isArray(r) ? r : Object.keys(r).sort(function (x, y) { return x - y; }).map(function (k) { return r[k]; });
+    return a.filter(function (p) {
+      return p && typeof p[0] === 'number' && typeof p[1] === 'number';
+    });
+  }
+
+  function get(ruta) {
+    return fetch(BASE + '/vivo/' + id + ruta + '.json', { cache: 'no-store' }).then(function (r) { return r.json(); });
+  }
+
+  function ponerInicio() {
+    if (!inicio && pts.length) {
+      inicio = L.circleMarker(pts[0], { radius: 8, color: '#fff', weight: 3, fillColor: '#43a047', fillOpacity: 1 }).addTo(mapa);
+    }
+  }
+
+  function cargarRuta() {
+    return get('/ruta').then(function (r) {
+      var a = lista(r);
+      if (a.length) {
+        pts = a;
+        linea.setLatLngs(pts);
+        ponerInicio();
+      }
+    }).catch(function () {});
+  }
+
+  function texto(seg) {
+    if (seg < 60) return seg + ' s';
+    return Math.floor(seg / 60) + ' min';
+  }
+
+  function pintarEstado() {
+    if (terminado || !ultPos) return;
+    var seg = Math.max(0, Math.round((Date.now() - ultCambio) / 1000));
+    var e = el('estado');
+    if (seg > 25) {
+      e.textContent = 'Sin señal hace ' + texto(seg);
+      e.className = 'mal';
+    } else {
+      e.textContent = 'En vivo';
+      e.className = 'ok';
+    }
+    var km = typeof ultPos.km === 'number' ? ultPos.km.toFixed(1) + ' km recorridos · ' : '';
+    el('detalle').textContent = km + 'actualizado hace ' + texto(seg);
+  }
+
+  function nuevaPos(p) {
+    var ll = [p.lat, p.lon];
+    if (p.t !== ultT) {
+      var edad = ultT === 0 ? Math.min(3600, Math.max(0, (Date.now() - p.t) / 1000)) : 0;
+      ultT = p.t;
+      ultCambio = Date.now() - edad * 1000;
+    }
+    ultPos = p;
+    if (!auto) {
+      auto = L.marker(ll, { icon: icono(p.rumbo), interactive: false }).addTo(mapa);
+      mapa.setView(ll, 16);
+    } else {
+      auto.setLatLng(ll);
+      var rot = document.getElementById('autoRot');
+      if (rot) rot.style.transform = 'rotate(' + (p.rumbo || 0) + 'deg)';
+    }
+    var ult = pts.length ? pts[pts.length - 1] : null;
+    if (!ult || ult[0] !== p.lat || ult[1] !== p.lon) {
+      pts.push(ll);
+      linea.addLatLng(ll);
+      ponerInicio();
+    }
+    if (sigue) mapa.panTo(ll, { animate: true });
+    pintarEstado();
+  }
+
+  function fin() {
+    terminado = true;
+    el('estado').textContent = 'El seguimiento terminó';
+    el('estado').className = '';
+    el('detalle').textContent = 'El recorrido ya no se está compartiendo.';
+  }
+
+  function tick() {
+    if (terminado) return;
+    get('/pos').then(function (p) {
+      fallos = 0;
+      if (p === null) {
+        if (vioAlgo) {
+          fin();
+          return;
+        }
+        el('estado').textContent = 'Esperando la primera posición…';
+        el('detalle').textContent = 'Si tarda mucho, es posible que el link ya no esté activo.';
+        if (++fallosNulos > 60) fin();
+      } else if (typeof p.lat === 'number' && typeof p.lon === 'number') {
+        if (!vioAlgo) {
+          vioAlgo = true;
+          cargarRuta().then(function () { nuevaPos(p); });
+        } else {
+          nuevaPos(p);
+        }
+      }
+    }).catch(function () {
+      el('detalle').textContent = 'Sin conexión, reintentando…';
+    });
+  }
+  var fallosNulos = 0;
+
+  mapa.on('dragstart', function () {
+    sigue = false;
+    el('centrar').style.display = 'block';
+  });
+  el('centrar').onclick = function () {
+    sigue = true;
+    el('centrar').style.display = 'none';
+    if (auto) mapa.panTo(auto.getLatLng(), { animate: true });
+  };
+
+  tick();
+  setInterval(tick, 3000);
+  setInterval(pintarEstado, 1000);
+  setInterval(function () { if (vioAlgo && !terminado) cargarRuta(); }, 60000);
+})();
+</script>
+</body>
+</html>
