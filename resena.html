@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Dejá tu opinión</title>
+<style>
+body{margin:0;font-family:system-ui,sans-serif;background:#0a3a82;color:#fff;display:flex;justify-content:center}
+main{width:100%;max-width:420px;padding:32px 20px;text-align:center}
+h1{font-size:24px}
+#estrellas button{background:none;border:0;font-size:52px;color:#6c86b5;padding:0 3px;cursor:pointer}
+#estrellas button.on{color:#ffc20e}
+textarea{box-sizing:border-box;width:100%;height:110px;border-radius:12px;border:0;padding:12px;font:16px system-ui,sans-serif;margin:16px 0}
+#enviar{width:100%;border:0;border-radius:30px;padding:16px;font-size:18px;font-weight:bold;background:#ffc20e;color:#0a3a82}
+#enviar:disabled{opacity:.5}
+</style>
+</head>
+<body>
+<main>
+<h1 id="titulo">Cargando...</h1>
+<div id="form" hidden>
+<div id="estrellas"></div>
+<textarea id="coment" maxlength="300" placeholder="Comentario (opcional)"></textarea>
+<button id="enviar" disabled>Enviar</button>
+<p id="error"></p>
+</div>
+</main>
+<script>
+var q = new URLSearchParams(location.search);
+var id = q.get('id') || '';
+var nombre = (q.get('n') || '').slice(0, 30);
+var url = 'https://huella-ts-default-rtdb.firebaseio.com/resenas/' + id + '.json';
+var titulo = document.getElementById('titulo');
+var form = document.getElementById('form');
+var enviar = document.getElementById('enviar');
+var error = document.getElementById('error');
+var puntos = 0;
+var estrellas = [];
+for (var i = 1; i <= 5; i++) {
+  (function (n) {
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = '★';
+    b.setAttribute('aria-label', n + ' de 5 estrellas');
+    b.onclick = function () {
+      puntos = n;
+      estrellas.forEach(function (x, j) { x.className = j < n ? 'on' : ''; });
+      enviar.disabled = false;
+    };
+    estrellas.push(b);
+    document.getElementById('estrellas').appendChild(b);
+  })(i);
+}
+function gracias() {
+  form.hidden = true;
+  titulo.textContent = '¡Gracias! Ya recibimos tu opinión.';
+}
+if (!/^[a-z0-9]{24}$/.test(id)) {
+  titulo.textContent = 'Este link no es válido.';
+} else {
+  fetch(url).then(function (r) {
+    if (!r.ok) throw new Error();
+    return r.json();
+  }).then(function (d) {
+    if (d) { gracias(); return; }
+    titulo.textContent = nombre ? '¿Cómo fue tu viaje con ' + nombre + '?' : '¿Cómo fue tu viaje?';
+    form.hidden = false;
+  }).catch(function () {
+    titulo.textContent = 'No pude conectar. Probá de nuevo en un rato.';
+  });
+}
+enviar.onclick = function () {
+  enviar.disabled = true;
+  error.textContent = '';
+  var datos = { e: puntos, t: Date.now() };
+  var c = document.getElementById('coment').value.trim();
+  if (c) datos.c = c;
+  fetch(url, { method: 'PUT', body: JSON.stringify(datos) }).then(function (r) {
+    if (!r.ok) throw new Error();
+    gracias();
+  }).catch(function () {
+    enviar.disabled = false;
+    error.textContent = 'No se pudo enviar. Revisá tu conexión y probá otra vez.';
+  });
+};
+</script>
+</body>
+</html>
